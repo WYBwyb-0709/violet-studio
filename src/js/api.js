@@ -1,14 +1,15 @@
-/** 前端到主进程的 API 封装（走白名单 IPC，不直连网络）。带 mock 回退，便于无后端时预览 UI。 */
+/** 前端到主进程的 API 封装（走白名单 IPC，不直连网络）。无后端时走 mock，便于预览 UI。 */
 const MOCK = typeof window.violet === 'undefined';
 
-const mockCapabilities = {
-  cpu: 'Intel Xeon 6983P-C (simulated)',
-  physical_cores: 16, logical_cores: 32,
-  isa: ['avx2', 'avx512f', 'avx512_bf16', 'amx_bf16', 'amx_int8'],
-  gpu: null,
-  ram_total_gb: 123, ram_available_gb: 69,
-  recommended: { backend: 'openvino', tier: 'balanced', resolution: 1024, steps: 20, threads: 16, quant: 'int8', offload: 'model' },
-};
+const mockStyles = [
+  { key: 'oilbrush', desc: '油画笔触（推荐）：真实笔刷逐层绘制 + 颜料厚涂 + 画布肌理' },
+  { key: 'impression', desc: '印象派：碎笔触 + 明亮并列色点' },
+  { key: 'watercolor', desc: '水彩：淡彩湿画 + 柔和渗化 + 留纸白' },
+  { key: 'ink', desc: '写意水墨(黑白)：概括墨块 + 墨分五色 + 远淡近浓 + 留白' },
+  { key: 'ink-color', desc: '写意水墨(彩墨)：淡彩概括 + 墨骨 + 留白' },
+  { key: 'anime', desc: '二次元：赛璐璐平涂 + 干净色块边 + 明快通透配色（动画背景感）' },
+  { key: 'pencil', desc: '素描：彩色铅笔速写' },
+];
 
 async function apiGet(endpoint) {
   if (MOCK) return mockGet(endpoint);
@@ -16,6 +17,7 @@ async function apiGet(endpoint) {
   if (r.status >= 400) throw new Error(r.body?.detail || '请求失败');
   return r.body;
 }
+
 async function apiPost(endpoint, body) {
   if (MOCK) return mockPost(endpoint, body);
   const r = await window.violet.post(endpoint, body);
@@ -24,15 +26,20 @@ async function apiPost(endpoint, body) {
 }
 
 function mockGet(endpoint) {
-  if (endpoint === '/api/health') return { status: 'ok', version: '0.1.0' };
-  if (endpoint === '/api/capabilities') return mockCapabilities;
-  if (endpoint === '/api/models') return { models: ['sd15-base', 'sd15-layerdiffuse', 'my-lora (rank16)'] };
+  if (endpoint === '/api/health') return { status: 'ok', version: '0.2.0' };
+  if (endpoint === '/api/capabilities') {
+    return {
+      cpu: 'Intel Xeon 6983P-C', physical_cores: 16, logical_cores: 32,
+      ram_available_gb: 100, gpu: null, mode: 'image-styler',
+    };
+  }
+  if (endpoint === '/api/styles') return { styles: mockStyles };
   return {};
 }
+
 function mockPost(endpoint, body) {
-  if (endpoint === '/api/generate') return { task_id: 'mock-' + Date.now(), images: [] };
-  if (endpoint === '/api/render') return { image: 'data:image/png;base64,' };
-  if (endpoint === '/api/dataset/export') return { path: '/tmp/mock-dataset', samples: 0 };
-  if (endpoint === '/api/train/start') return { task_id: 'mock-train' };
+  if (endpoint === '/api/stylize' || endpoint === '/api/stylize-video') {
+    return { task_id: 'mock-' + Date.now() };
+  }
   return { ok: true };
 }

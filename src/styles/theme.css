@@ -173,3 +173,36 @@ button, input, select, textarea { font-family: inherit; }
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .hidden { display: none !important; }
+
+/* ---- 图片风格修改器 ---- */
+.drop-zone {
+  border: 2px dashed var(--border); border-radius: var(--radius);
+  min-height: 220px; display: flex; align-items: center; justify-content: center;
+  background: var(--panel-2); cursor: pointer; overflow: hidden; transition: border-color .2s;
+}
+.drop-zone:hover, .drop-zone.drag { border-color: var(--accent); }
+.drop-hint { text-align: center; color: var(--text-dim); font-size: 13px; padding: 20px; }
+.drop-hint strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 6px; }
+.preview { max-width: 100%; max-height: 320px; display: block; }
+
+.style-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.style-card {
+  text-align: left; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px; cursor: pointer; color: var(--text);
+  font-family: var(--font); transition: all .15s;
+}
+.style-card:hover { border-color: var(--accent); }
+.style-card.active { border-color: var(--accent); background: var(--panel); box-shadow: 0 0 0 1px var(--accent) inset; }
+.style-card strong { display: block; font-size: 13px; margin-bottom: 3px; }
+.style-card span { display: block; font-size: 11px; color: var(--text-dim); line-height: 1.4; }
+
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.compare figure { margin: 0; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.compare img { width: 100%; display: block; min-height: 120px; object-fit: contain; }
+.compare video { width: 100%; display: block; min-height: 120px; max-height: 320px; object-fit: contain; background: #000; }
+.compare figcaption { font-size: 11px; padding: 6px 10px; color: var(--text-dim); }
+
+.progress-wrap { margin-top: 12px; }
+.progress-bar { height: 6px; width: 0%; background: var(--accent); border-radius: 3px; transition: width .2s; }
+.progress-text { font-size: 11px; color: var(--text-dim); margin-top: 6px; }
+
