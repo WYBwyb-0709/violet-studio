@@ -205,18 +205,25 @@ def _tapered_stroke(canvas, pts, width, color, rng=None,
             cv2.polylines(canvas, [seg], False, c, thick, cv2.LINE_AA)
 
 def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
-                  brush=None, phase=None):
-    """分层笔刷绘制：粗笔铺形 -> 细笔补差（只在和参考图差得多的位置落笔）。
+                  brush=None, phase=None, base=None):
+    """结构保持的分层笔刷绘制：先认出结构(mag=边缘强度)，笔触贴结构走、不跨边界。
 
-    field:    外部方向场 (tx,ty,mag)。视频模式传入的稳定场，笔触走向帧间一致。
-    decision: 首帧算出的落笔掩码 [h,w]uint8。后续帧复用，保证 rng 调用序列
-              逐帧相同——这是消除闪烁的关键。
-    brush:    笔毛参数 dict(nbr, dry, spill, shade)，来自 PAINT_CFG。
-    phase:    视频帧号；None=静态图（笔触完全稳定）。数值时开启"手绘呼吸"：
-              每根毛的固定相位/周期由 trng 派生（每帧从固定 seed 重建 -> 逐帧相同），
-              再用 phase 驱动正弦扰动。因为 field/decision 冻结使笔序列逐帧一致，
-              trng 的消耗顺序也一致，于是每根毛的"性格"稳定、只有呼吸在变。
-    ref 只用于取色：始终取当前帧的颜色，画面内容是"活"的、跟着视频动。
+    核心修复（旧版"看不出东西"的根因）：
+      · 旧：笔触颜色取路径中点 -> 横跨亮暗物体把颜色搅成漩涡。
+        新：颜色取起点局部小邻域 -> 不跨物体搅色。
+      · 旧：长笔触沿方向场一直冲，穿越物体边界 -> 搅乱结构。
+        新：强边缘不落笔、积分遇更强边缘即停 -> 笔触留在结构内部。
+      · 旧：canvas 从全图均值色开始(丢失结构)。
+        新：传入 base(mean-shift 概括图) 作为底色 -> 结构一直在。
+    边缘强度直接用 field[2](归一化梯度，高=边缘)，它是冻结的、帧间一致，
+    因此落笔点/路径的确定性判断不会因帧而异 -> 不闪。
+
+    field:    外部方向场 (tx,ty,mag)。视频模式传入的稳定场。
+    decision: 首帧落笔掩码，后续复用保证 rng 序列逐帧相同。
+    base:     mean-shift 概括底图，作为 canvas 底色（结构基底）。
+    brush:    笔毛参数 dict(nbr, dry, spill, shade)。
+    phase:    视频帧号；None=静态图。数值时开启手绘呼吸（每根毛相位固定、逐帧平滑）。
+    ref 只用于取色：始终取当前帧颜色，画面内容是"活"的。
 
     返回 (canvas, decision, field)。
     """
@@ -226,7 +233,6 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
     spill = float(brush.get("spill", 0.42))
     shade = float(brush.get("shade", 0.28))
     rng = np.random.default_rng(seed)
-    # 时间随机流：每帧用固定 seed 重建，消耗顺序随笔序列 -> 每根毛相位逐帧一致
     trng = np.random.default_rng(seed + 10007) if phase is not None else None
     phase_v = float(phase) if phase is not None else 0.0
     h, w = bgr.shape[:2]
@@ -236,8 +242,9 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
         field = (tx, ty, mag)
     else:
         tx, ty, mag = field
-    canvas = np.zeros_like(ref)
-    canvas[:] = ref.reshape(-1, 3).mean(0).astype(np.uint8)
+    canvas = base.copy() if base is not None else np.zeros_like(ref)
+    if base is None:
+        canvas[:] = ref.reshape(-1, 3).mean(0).astype(np.uint8)
     new_decision = np.zeros((h, w), np.uint8) if decision is None else None
     for (r, step, thr, lscale) in layers:
         pts = [(int(x + rng.integers(0, step)), int(y + rng.integers(0, step)))
@@ -246,7 +253,7 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
         for (x, y) in pts:
             x = min(max(x, 1), w - 2)
             y = min(max(y, 1), h - 2)
-            m = float(mag[y, x])
+            m = float(mag[y, x])   # 边缘强度：高=结构边缘
             if thr > 0:
                 if decision is not None:
                     skip = decision[y, x] == 0
@@ -256,9 +263,11 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
                     continue
                 if new_decision is not None:
                     new_decision[y, x] = 1
-            length = r * lscale * (2.6 - 1.9 * m)   # 平坦区长笔、边缘短笔
-            wdt = r * (0.42 + 0.58 * m)             # 平坦区细笔、边缘粗笔
-            jit = 0.06 * (1 - m) + 0.03
+            # 强边缘上不落笔（保护轮廓），平坦区/色块内部才画
+            if m > 0.70:
+                continue
+            length = r * lscale * (1.0 - 0.5 * m) * (1.6 - 0.8 * m)
+            wdt = r * (0.42 + 0.35 * m)
             fx, fy = float(tx[y, x]), float(ty[y, x])
             if rng.random() < 0.5:
                 fx, fy = -fx, -fy
@@ -267,6 +276,10 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
             for _ in range(max(2, int(length))):
                 iy, ix = int(cy), int(cx)
                 if not (0 <= ix < w and 0 <= iy < h):
+                    break
+                # 积分遇更强边缘即停：笔触不跨越物体边界
+                m2 = float(mag[iy, ix])
+                if m2 > m + 0.25 and m2 > 0.35:
                     break
                 arr.append((cx, cy))
                 fx = 0.85 * fx + 0.15 * tx[iy, ix]
@@ -278,10 +291,9 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
             if len(arr) < 2:
                 continue
             arr = np.array(arr, np.float32)
-            my = int(np.clip(arr[:, 1].mean(), 0, h - 1))
-            mx = int(np.clip(arr[:, 0].mean(), 0, w - 1))
-            col = 0.45 * ref[y, x].astype(np.float32) + 0.55 * ref[my, mx].astype(np.float32)
-            col = np.clip(col * (1 + rng.normal(0, jit)), 0, 255)
+            # 颜色取起点局部小邻域（不取路径中点）-> 不跨物体搅色
+            col = ref[max(0, y - 1):y + 2, max(0, x - 1):x + 2].reshape(-1, 3).mean(0)
+            col = np.clip(col * (1 + rng.normal(0, 0.04)), 0, 255)
             # 飞白深度按笔层：粗笔(r大)飞白强，细笔(r小)几乎不飞白 -> 避免碎洞
             layer_dry = dry * min(1.0, max(0.0, (r - 2.0) / 12.0))
             _tapered_stroke(canvas, arr, wdt, col, rng=rng,
@@ -374,18 +386,19 @@ def paint_painterly(bgr, cfg, target=None, field=None, decision=None,
     # rng 序列错位 -> 笔毛/飞白图案帧间跳变(闪烁)。静态图(return_meta=False)只画一次。
     strokes, new_decision, field = _stroke_layer(src, cfg["layers"], field=field,
                                                  decision=decision, brush=cfg.get("brush"),
-                                                 phase=phase)
+                                                 phase=phase, base=base)
     if decision is None and return_meta and new_decision is not None:
         # 视频首帧：用刚生成的 field/decision 重绘，与后续帧路径一致（同 phase）
         strokes, _, field = _stroke_layer(src, cfg["layers"], field=field,
                                           decision=new_decision, brush=cfg.get("brush"),
-                                          phase=phase)
+                                          phase=phase, base=base)
     if new_decision is None:      # 复用了传入的 decision，保持不变
         new_decision = decision
 
-    # 笔触权重：大面铺笔触，边缘处回退到底图以保住结构
+    # 混合权重：边缘(mag高)处回退到底图保结构，平坦区铺笔触质感。
+    # 旧版是 wgt*(0.60+1.0*mag)——边缘权重反而最高，把物体轮廓盖住 -> 看不出东西。
     mag = field[2]
-    wmap = np.clip(cfg["wgt"] * (0.60 + 1.0 * mag), 0, 0.95)[..., None]
+    wmap = np.clip(cfg["wgt"] * (0.95 - 0.85 * mag), 0, 0.92)[..., None]
     mixed = (base.astype(np.float32) * (1 - wmap) + strokes.astype(np.float32) * wmap).astype(np.uint8)
 
     c = cv2.cvtColor(mixed, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
