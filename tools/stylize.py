@@ -119,7 +119,18 @@ def _paint_field(bgr, sigma=6, sigma_lo=34, seed=7):
     txf = magn * tx + (1 - magn) * tx2
     tyf = magn * ty + (1 - magn) * ty2
     nf = np.hypot(txf, tyf) + 1e-6
-    return (txf / nf).astype(np.float32), (tyf / nf).astype(np.float32), magn.astype(np.float32)
+
+    # 局部纹理量 tex：区分"空气"(大面积均匀、tex≈0)与"有细节的平坦区"(草地/树林, tex 高)。
+    # 仅靠 mag 分不清二者——天空和草地内部 mag 都低，但 tex 差 3 倍以上。
+    # 用局部标准差(p19)，按 90 分位归一到 0~1，随 field 一起冻结 -> 视频不闪。
+    gm = g.astype(np.float32)
+    mean = cv2.blur(gm, (19, 19))
+    mean2 = cv2.blur(gm * gm, (19, 19))
+    tex = np.sqrt(np.maximum(mean2 - mean * mean, 0.0))
+    texn = np.clip(tex / (np.percentile(tex, 90) + 1e-6), 0, 1).astype(np.float32)
+
+    return ((txf / nf).astype(np.float32), (tyf / nf).astype(np.float32),
+            magn.astype(np.float32), texn)
 
 _TAU = 6.283185307179586
 
@@ -238,10 +249,11 @@ def _stroke_layer(bgr, layers, seed=7, field=None, decision=None,
     h, w = bgr.shape[:2]
     ref = cv2.bilateralFilter(bgr, 11, 70, 70)
     if field is None:
-        tx, ty, mag = _paint_field(ref, seed=seed)
-        field = (tx, ty, mag)
+        tx, ty, mag, tex = _paint_field(ref, seed=seed)
+        field = (tx, ty, mag, tex)
     else:
-        tx, ty, mag = field
+        tx, ty, mag = field[:3]
+        tex = field[3] if len(field) > 3 else None
     canvas = base.copy() if base is not None else np.zeros_like(ref)
     if base is None:
         canvas[:] = ref.reshape(-1, 3).mean(0).astype(np.uint8)
@@ -398,7 +410,15 @@ def paint_painterly(bgr, cfg, target=None, field=None, decision=None,
     # 混合权重：边缘(mag高)处回退到底图保结构，平坦区铺笔触质感。
     # 旧版是 wgt*(0.60+1.0*mag)——边缘权重反而最高，把物体轮廓盖住 -> 看不出东西。
     mag = field[2]
-    wmap = np.clip(cfg["wgt"] * (0.95 - 0.85 * mag), 0, 0.92)[..., None]
+    bw = cfg["wgt"] * (0.95 - 0.85 * mag)
+    # 空气压淡：天空/空气是大面积均匀区(tex≈0)，草地/树林虽平坦但有细节(tex 高)。
+    # 只用 mag 时二者权重都最高 -> 天空铺满鱼鳞笔触；再用 tex 打一档折扣：
+    # tex≈0 处只保留 22% 笔触权重(淡而透)，tex 高处不打折(质感完整保留)。
+    tex = field[3] if len(field) > 3 else None
+    if tex is not None:
+        air = 0.22 + 0.78 * tex
+        bw = bw * air
+    wmap = np.clip(bw, 0, 0.92)[..., None]
     mixed = (base.astype(np.float32) * (1 - wmap) + strokes.astype(np.float32) * wmap).astype(np.uint8)
 
     c = cv2.cvtColor(mixed, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
