@@ -658,3 +658,26 @@ API：`POST /api/stylize-video`，进度/结果走 `/api/task/{id}`（video 字�
 - 主算法取 `air=0.22`：`final_air.png` 天空柔和留白、树林草地笔触清晰、认得出风景；
 - 视频：`field` 含 tex（4 元素），相邻 phase MAD 1.55~1.62（max/mean=1.026 无尖峰）、
   phase5 复现 MAD=0 → tex 冻结生效、呼吸平滑不闪。
+
+### §14.10 运动补偿：让笔触跟随画面运动（水/镜头平移）
+
+用户反馈 `pan_animated.mp4`：空气压淡后好多了，但"水的笔触前后帧几乎没变，而场景是在移动的"——
+笔触几何（方向场 + 落笔决策）整段冻结，水在流、镜头在平移，笔触却钉在原地，看起来是死的。
+
+**关键区分（避免重蹈覆辙）**：
+- 失败旧路线 §14.5：用光流 warp **画好的笔触像素图** → 插值模糊 = 加一层糊，已废弃。
+- 正确新路线：用光流 warp **低频几何**（落笔掩码 decision + 方向场 field），
+  每帧仍用锐利笔刷重画 → 笔触位置跟手、但每一笔都是现画的 → 跟手且不糊。
+
+**实现**（`sidecar/app/video_core.py`）：
+1. 锚帧（每 `reset_every` 帧，默认 15）算一次 field/decision，重置累计流。
+2. 中间帧用 Farneback 光流算相邻位移，`_accumulate_flow` 累计成"锚帧→当前帧"流场。
+3. `_warp_geometry`：decision 用 `INTER_NEAREST`（保二值），field 用线性 warp 后
+   方向分量 renormalize，mag/tex 照搬。warp 后的几何塞进 `meta` 交给 `apply_frame` 重绘。
+4. `stabilize=False` 退回冻结几何；anime/ink 等无几何风格走原色板/滤镜路径。
+
+**验证**（`tools/proto_flow_geometry.py` 原型 + 正式 API 链路）：
+- 原型水区放大：光流几何版的水花笔触随平移移动、跟上画面，锐利无碎斑鬼影。
+- 帧间尖峰比：冻结版 1.55 → 光流几何版 **1.13**（变化更均匀、不闪）。
+- 正式 API（`stylize_video`）20 帧成片通过；reset 边界(帧15)帧间差 10.96≈均值 9.34，无突变尖峰。
+- 全 9 种风格 `apply_frame` 回归通过；`stabilize=False`、anime 路径均正常出片。
